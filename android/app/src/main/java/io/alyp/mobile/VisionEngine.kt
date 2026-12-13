@@ -69,8 +69,8 @@ class VisionEngine(context: Context) : AutoCloseable {
         return AlypFrameAnalysis(
             (detectedEntities + detectedObjectives).sortedByDescending { it.score },
             terrainMask,
-            TERRAIN_WIDTH,
-            TERRAIN_HEIGHT
+            terrainInput.transform.width,
+            terrainInput.transform.height
         )
     }
 
@@ -129,10 +129,18 @@ class VisionEngine(context: Context) : AutoCloseable {
                 require(classes.remaining() >= expectedPixels &&
                     confidence.remaining() >= expectedPixels
                 ) { "Unexpected terrain model output shape." }
-                return IntArray(expectedPixels) {
-                    val score = confidence.get()
-                    if (score >= TERRAIN_CONFIDENCE) classes.get().toInt() and 0xff else {
-                        classes.get()
+                val classIds = ByteArray(expectedPixels)
+                val scores = FloatArray(expectedPixels)
+                classes.get(classIds)
+                confidence.get(scores)
+                val view = input.transform
+                return IntArray(view.width * view.height) { index ->
+                    val x = index % view.width + view.left
+                    val y = index / view.width + view.top
+                    val sourceIndex = y * TERRAIN_WIDTH + x
+                    if (scores[sourceIndex] >= TERRAIN_CONFIDENCE) {
+                        classIds[sourceIndex].toInt() and 0xff
+                    } else {
                         UNKNOWN_TERRAIN
                     }
                 }
