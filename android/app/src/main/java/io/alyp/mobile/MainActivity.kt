@@ -127,6 +127,12 @@ class MainActivity : Activity() {
         content.addView(button("AI modelində analiz et") {
             analyzeLatestFrame()
         })
+        content.addView(button("Botu başladın") {
+            startBot()
+        })
+        content.addView(button("Botu dayandırın") {
+            stopBot()
+        })
         content.addView(button("Ekran paylaşımını dayandır") {
             stopService(Intent(this, ScreenCaptureService::class.java))
             status.text = "Ekran paylaşımı dayandırıldı."
@@ -142,6 +148,32 @@ class MainActivity : Activity() {
         setContentView(content)
     }
 
+    private fun startBot() {
+        if (!AlypAccessibilityService.isEnabled(this) || !AlypAccessibilityService.isConnected()) {
+            status.text = "Əvvəl Accessibility xidmətini aktivləşdirin."
+            return
+        }
+        val frame = ScreenCaptureService.copyLatestFrame()
+        if (frame == null) {
+            status.text = "Əvvəl ekran paylaşımını başladın."
+            return
+        }
+        frame.recycle()
+        startService(
+            Intent(this, ScreenCaptureService::class.java)
+                .setAction(ScreenCaptureService.ACTION_START_BOT)
+        )
+        status.text = "Bot başladı. Oyunu açın; dayandırmaq üçün Alyp-i və ya bildirişi istifadə edin."
+    }
+
+    private fun stopBot() {
+        startService(
+            Intent(this, ScreenCaptureService::class.java)
+                .setAction(ScreenCaptureService.ACTION_STOP_BOT)
+        )
+        status.text = "Bot dayandırma əmri göndərildi."
+    }
+
     private fun analyzeLatestFrame() {
         if (!analysisRunning.compareAndSet(false, true)) return
         status.text = "ONNX modelləri yüklənir və kadr analiz edilir..."
@@ -155,14 +187,21 @@ class MainActivity : Activity() {
                 }
                 val analysis = engine.analyze(frame)
                 val detections = analysis.detections
+                val suggestion = NavigationEngine.suggest(
+                    analysis,
+                    frame.width.toFloat() / frame.height
+                )
                 val summary = detections.take(8)
                     .joinToString { "${it.label} ${(it.score * 100).toInt()}%" }
+                val direction = suggestion.directionX?.let {
+                    "move (${String.format("%.2f", it)}, ${String.format("%.2f", suggestion.directionY)})"
+                } ?: "no movement"
                 handler.post {
                     if (!isDestroyed) {
                         status.text = if (detections.isEmpty()) {
-                            "AI analiz etdi: obyekt tapılmadı; terrain ${analysis.terrainWidth} × ${analysis.terrainHeight}."
+                            "AI: obyekt tapılmadı; ${suggestion.message}; $direction."
                         } else {
-                            "AI tapdı: $summary; terrain ${analysis.terrainWidth} × ${analysis.terrainHeight}."
+                            "AI: $summary. ${suggestion.message}; $direction."
                         }
                     }
                 }
