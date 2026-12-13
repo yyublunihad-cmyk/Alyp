@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Alyp</string>
+    <string name="accessibility_description">Allows Alyp to send game-control gestures when you enable the service.</string>
+</resources>
