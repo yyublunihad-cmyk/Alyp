@@ -16,8 +16,11 @@ import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.DisplayMetrics
+import android.view.Display
 import android.view.WindowManager
 import java.nio.ByteBuffer
 
@@ -25,6 +28,11 @@ class ScreenCaptureService : Service() {
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
     private var reader: ImageReader? = null
+    private var displayManager: DisplayManager? = null
+    private var displayListener: DisplayManager.DisplayListener? = null
+    private var captureWidth = 0
+    private var captureHeight = 0
+    private var captureDensity = 0
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (projection != null) return START_NOT_STICKY
@@ -49,30 +57,58 @@ class ScreenCaptureService : Service() {
     }
 
     private fun beginCapture(mediaProjection: MediaProjection) {
+        displayManager = getSystemService(DisplayManager::class.java)
+        displayListener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId == Display.DEFAULT_DISPLAY) resizeCapture()
+            }
+        }.also { displayManager?.registerDisplayListener(it, Handler(Looper.getMainLooper())) }
+        resizeCapture(mediaProjection)
+    }
+
+    private fun resizeCapture(mediaProjection: MediaProjection? = projection) {
+        val activeProjection = mediaProjection ?: return
         val metrics = DisplayMetrics()
         @Suppress("DEPRECATION")
         (getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay
             .getRealMetrics(metrics)
+        if (display != null && metrics.widthPixels == captureWidth &&
+            metrics.heightPixels == captureHeight && metrics.densityDpi == captureDensity
+        ) return
+
         val imageReader = ImageReader.newInstance(
             metrics.widthPixels,
             metrics.heightPixels,
             PixelFormat.RGBA_8888,
             2
         )
-        reader = imageReader
         imageReader.setOnImageAvailableListener({ source ->
             source.acquireLatestImage()?.use(::saveFrame)
-        }, null)
-        display = mediaProjection.createVirtualDisplay(
-            "Alyp screen capture",
-            metrics.widthPixels,
-            metrics.heightPixels,
-            metrics.densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            imageReader.surface,
-            null,
-            null
-        )
+        }, Handler(Looper.getMainLooper()))
+        val oldReader = reader
+        reader = imageReader
+        if (display == null) {
+            display = activeProjection.createVirtualDisplay(
+                "Alyp screen capture",
+                metrics.widthPixels,
+                metrics.heightPixels,
+                metrics.densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                imageReader.surface,
+                null,
+                null
+            )
+        } else {
+            display?.resize(metrics.widthPixels, metrics.heightPixels, metrics.densityDpi)
+            display?.surface = imageReader.surface
+        }
+        captureWidth = metrics.widthPixels
+        captureHeight = metrics.heightPixels
+        captureDensity = metrics.densityDpi
+        oldReader?.close()
     }
 
     private fun saveFrame(image: Image) {
@@ -132,6 +168,7 @@ class ScreenCaptureService : Service() {
         }
 
     override fun onDestroy() {
+        displayListener?.let { displayManager?.unregisterDisplayListener(it) }
         display?.release()
         reader?.close()
         projection?.stop()

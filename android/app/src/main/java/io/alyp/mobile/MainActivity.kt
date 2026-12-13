@@ -16,11 +16,17 @@ import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : Activity() {
     private lateinit var status: TextView
+    private lateinit var accessibilityStatus: TextView
     private lateinit var preview: ImageView
     private val handler = Handler(Looper.getMainLooper())
+    private val inferenceExecutor = Executors.newSingleThreadExecutor()
+    private val analysisRunning = AtomicBoolean(false)
+    private var visionEngine: VisionEngine? = null
     private val projectionRequest = 41
     private val notificationRequest = 42
 
@@ -29,11 +35,12 @@ class MainActivity : Activity() {
             val frame = ScreenCaptureService.copyLatestFrame()
             if (frame != null) {
                 preview.setImageBitmap(frame)
-                status.text = "Ekran görüntüsü alınıb: ${frame.width} × ${frame.height}"
+                frameStatus.text = "Ekran: ${frame.width} × ${frame.height}"
             }
             handler.postDelayed(this, 500)
         }
     }
+    private lateinit var frameStatus: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -43,7 +50,21 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         handler.removeCallbacks(refreshPreview)
+        inferenceExecutor.execute {
+            visionEngine?.close()
+            visionEngine = null
+        }
+        inferenceExecutor.shutdown()
         super.onDestroy()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::accessibilityStatus.isInitialized) {
+            accessibilityStatus.text = "Accessibility: ${
+                if (AlypAccessibilityService.isEnabled(this)) "aktivdir" else "aktiv deyil"
+            }"
+        }
     }
 
     @Deprecated("Deprecated in Android API; retained for broad device compatibility")
@@ -73,9 +94,19 @@ class MainActivity : Activity() {
             textSize = 25f
         }
         status = TextView(this).apply {
-            text = "Accessibility: ${if (AlypAccessibilityService.isEnabled(this@MainActivity)) "aktivdir" else "aktiv deyil"}"
+            text = "Hazırdır. Ekran paylaşımını başladın və modeli yoxlayın."
             textSize = 16f
             setPadding(0, 14, 0, 14)
+        }
+        accessibilityStatus = TextView(this).apply {
+            text = "Accessibility: ${
+                if (AlypAccessibilityService.isEnabled(this@MainActivity)) "aktivdir" else "aktiv deyil"
+            }"
+            textSize = 14f
+        }
+        frameStatus = TextView(this).apply {
+            text = "Ekran hələ paylaşılmayıb."
+            textSize = 14f
         }
         preview = ImageView(this).apply {
             adjustViewBounds = true
@@ -85,11 +116,16 @@ class MainActivity : Activity() {
 
         content.addView(title)
         content.addView(status)
+        content.addView(accessibilityStatus)
+        content.addView(frameStatus)
         content.addView(button("Accessibility icazələrini aç") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         })
         content.addView(button("Ekran paylaşımını başlat") {
             requestNotificationPermissionThenCapture()
+        })
+        content.addView(button("AI modelində analiz et") {
+            analyzeLatestFrame()
         })
         content.addView(button("Ekran paylaşımını dayandır") {
             stopService(Intent(this, ScreenCaptureService::class.java))
@@ -104,6 +140,41 @@ class MainActivity : Activity() {
             )
         )
         setContentView(content)
+    }
+
+    private fun analyzeLatestFrame() {
+        if (!analysisRunning.compareAndSet(false, true)) return
+        status.text = "ONNX modelləri yüklənir və kadr analiz edilir..."
+        inferenceExecutor.execute {
+            var frame: android.graphics.Bitmap? = null
+            try {
+                frame = ScreenCaptureService.copyLatestFrame()
+                    ?: throw IllegalStateException("Əvvəl ekran paylaşımını başladın.")
+                val engine = visionEngine ?: VisionEngine(applicationContext).also {
+                    visionEngine = it
+                }
+                val analysis = engine.analyze(frame)
+                val detections = analysis.detections
+                val summary = detections.take(8)
+                    .joinToString { "${it.label} ${(it.score * 100).toInt()}%" }
+                handler.post {
+                    if (!isDestroyed) {
+                        status.text = if (detections.isEmpty()) {
+                            "AI analiz etdi: obyekt tapılmadı; terrain ${analysis.terrainWidth} × ${analysis.terrainHeight}."
+                        } else {
+                            "AI tapdı: $summary; terrain ${analysis.terrainWidth} × ${analysis.terrainHeight}."
+                        }
+                    }
+                }
+            } catch (error: Exception) {
+                handler.post {
+                    if (!isDestroyed) status.text = "AI xətası: ${error.message ?: error.javaClass.simpleName}"
+                }
+            } finally {
+                frame?.recycle()
+                analysisRunning.set(false)
+            }
+        }
     }
 
     private fun button(label: String, action: () -> Unit) =

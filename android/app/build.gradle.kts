@@ -15,7 +15,13 @@ android {
         versionName = "1.0.0"
     }
 
+    sourceSets.getByName("main").assets.srcDir("../../assets/models")
+
     kotlinOptions {
         jvmTarget = "17"
     }
+}
+
+dependencies {
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
 }
